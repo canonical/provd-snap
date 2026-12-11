@@ -24,21 +24,27 @@ description: |
   itself and chmods it 0600 (the Flutter UI connects to it), and
   because its gsettings/dconf writes go over the session bus. The
   socket lives in the wizard session home, at
-  /run/gdm3/home/gnome-initial-setup/desktop-provision/init.socket
-  (the path the raw-exec'd UI hardcodes) via the provd-run system-files
-  plug against the implicit core slot; the GDM session handoff runs
-  through the new gdm interface plug; dconf writes go through the
-  dbus-dconf plug connected to the session snap's dbus-dconf slot, which
-  also grants the confined dconf-service the peer rule for this snap's
-  label (the Phase A unconfined-sender denial).
+  /run/gdm3/home/<session account>/desktop-provision/init.socket via the
+  provd-run system-files plug against the implicit core slot; the GDM
+  session handoff runs through the new gdm interface plug; dconf writes
+  go through the dbus-dconf plug connected to the session snap's
+  dbus-dconf slot, which also grants the confined dconf-service the peer
+  rule for this snap's label (the Phase A unconfined-sender denial).
 grade: stable
 confinement: strict
 
 plugs:
   # The wizard gRPC socket directory: provd binds
-  # /run/gdm3/home/gnome-initial-setup/desktop-provision/init.socket
-  # itself. The implicit core snap provides the slot (system:system-files),
-  # the same shape the session snap's gnome-content-launch/shell-config-files
+  # /run/gdm3/home/<session account>/desktop-provision/init.socket itself.
+  # GDM allocates a fresh dynamic gnome-initial-setup account for every
+  # initial-setup session (gnome-initial-setup, gnome-initial-setup-2,
+  # ...), so the account name in the path is not stable: grant the GDM
+  # run-home root, not one session's account directory. The base's
+  # snap.provd.provd.service drop-in points provd at %h/desktop-provision
+  # (PROVD_PATHS_SOCKET) and pre-creates it, and the UI derives the same
+  # path from its own $HOME.
+  # The implicit core snap provides the slot (system:system-files), the
+  # same shape the session snap's gnome-content-launch/shell-config-files
   # plugs use. NOTE: system-files paths must be LITERAL - the interface
   # validation rejects apparmor glob characters and appends {,/,/**}
   # (full recursion) to the declared path itself. File rules mediate the
@@ -47,7 +53,7 @@ plugs:
   provd-run:
     interface: system-files
     write:
-      - /run/gdm3/home/gnome-initial-setup
+      - /run/gdm3/home
   # dconf writer peer: connects to the session snap's dbus-dconf slot
   # (ca.desrt.dconf, session bus). The connection adds this snap's label
   # to the dconf-service side's receive policy - without it the confined
