@@ -1,10 +1,13 @@
 # provd snap
 
 The first-boot wizard backend (`provd`, the gRPC daemon behind
-ubuntu-desktop-init) as a provider snap for Ubuntu Core Desktop. Staged
-from the resolute `provd` deb (md5-gated byte-identity with the binary
-the fat base baked). Build with `./go-build` (runs snapcraft pack as the
-copilot build user).
+ubuntu-desktop-init) as a provider snap for Ubuntu Core Desktop. Built
+from the lockfile-pinned provd source commit
+(chris-bainbridge/ubuntu-desktop-provision `core26-provd`), together
+with gnome-keyring 51.1 and gcr3 3.41.2 built from the manifest lockfile
+sources. The remaining runtime support packages come from Resolute.
+Build with `./build-github.sh` (swaps the core26-desktop base for
+snapcraft and patches it back after packing).
 
 Phase A: nothing here is snap-run. The desktop variant's
 gnome-initial-setup.service raw-execs /snap/provd/current/usr/libexec/

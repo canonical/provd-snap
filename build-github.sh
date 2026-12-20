@@ -26,17 +26,21 @@ restore_base() {
 }
 trap restore_base EXIT
 
+# Drop the caller's no_proxy like ubuntu-core-desktop's build-snap.sh:
+# craft-providers copies it into the instance's /etc/environment, where
+# it replaces the LXD profile's exemption for the pkgproxy address and
+# makes Go send its GOPROXY request through pkgproxy to itself (403).
+snapcraft_cmd() {
+    env -u no_proxy -u NO_PROXY snapcraft "$@"
+}
+
 # The version is stamped in the 'provd' part's override-build. snapcraft
-# caches that scriptlet whenever the part definition is unchanged, so
-# clean the part every run to keep the version honest.
-# Build the provd daemon from the pinned source first: the staged
-# binary replaces the resolute deb's and the md5 gate is skipped (the
-# desktop/26 image flow's fix stream - see the script's header).
-./build-provd-from-source.sh
+# caches part scriptlets whenever the part definition is unchanged, so
+# clean every part each run to keep the lockfile-driven sources and
+# version honest.
+snapcraft_cmd clean |& tee build.log
 
-snapcraft clean provd |& tee build.log
-
-snapcraft pack |& tee -a build.log
+snapcraft_cmd pack |& tee -a build.log
 
 trap - EXIT
 restore_base

@@ -6,10 +6,11 @@ description: |
   The provd gRPC wizard backend (org.freedesktop.Accounts /
   hostname1 / locale1 / timedate1 / GDM client) packaged as a provider
   snap for Ubuntu Core Desktop, replacing the copy the fat base baked
-  into /usr/libexec. Staged from the same resolute `provd` deb the fat
-  base shipped (0.1.5, universe) - the override-build md5 gate asserts
-  byte-identity with that binary, so a silent archive bump fails the
-  build instead of drifting the wizard backend.
+  into /usr/libexec. Built from the lockfile-pinned provd source commit
+  (chris-bainbridge/ubuntu-desktop-provision core26-provd), together
+  with gnome-keyring 51.1 and the gcr3 3.41.2 libraries it links from
+  the manifest lockfile. The remaining runtime support packages come
+  from Resolute.
 
   base is core26-desktop (like the accountsservice provider snap): the
   wizard stack historically ran against the desktop base's /usr, and the
@@ -116,35 +117,139 @@ apps:
       GSETTINGS_SCHEMA_DIR: $SNAP/usr/share/glib-2.0/schemas
 
 parts:
+  gcr3:
+    plugin: nil
+    build-packages:
+      - build-essential
+      - meson
+      - ninja-build
+      - pkgconf
+      - git
+      - python3
+      - ca-certificates
+      - patch
+      - gettext
+      - gnupg
+      - libdbus-1-dev
+      - libglib2.0-dev
+      - libgcrypt20-dev
+      - libp11-kit-dev
+      - libsecret-1-dev
+      - libsystemd-dev
+      - libtasn1-6-dev
+    override-build: |
+      python3 "${CRAFT_PROJECT_DIR}/snap/upstream.py" checkout gcr3 \
+        "${CRAFT_PART_BUILD}/src"
+      cd "${CRAFT_PART_BUILD}/src"
+      meson setup build \
+        --prefix=/usr \
+        --libdir="lib/${CRAFT_ARCH_TRIPLET_BUILD_FOR}" \
+        --libexecdir=libexec \
+        --sysconfdir=/etc \
+        --localstatedir=/var \
+        -Dgtk=false \
+        -Dssh_agent=false \
+        -Dsystemd=disabled \
+        -Dintrospection=false \
+        -Dgtk_doc=false
+      meson compile -C build
+      DESTDIR="${CRAFT_PART_INSTALL}" meson install -C build
+    # Headers and pkg-config files stay in the shared stage for
+    # gnome-keyring's build but are not shipped in the snap.
+    prime:
+      - -usr/include
+      - -usr/lib/*/pkgconfig
+      - -usr/lib/*/libgck-1.so
+      - -usr/lib/*/libgcr-base-3.so
+      - -usr/libexec/gcr-ssh-askpass
+      - -usr/share/GConf
+      - -usr/share/dbus-1
+      - -usr/share/locale
+      - -usr/share/doc
+      - -usr/share/man
+      - -usr/share/lintian
+
+  gnome-keyring:
+    plugin: nil
+    after:
+      - gcr3
+    build-packages:
+      - build-essential
+      - meson
+      - ninja-build
+      - pkgconf
+      - git
+      - python3
+      - ca-certificates
+      - patch
+      - gettext
+      - libglib2.0-dev
+      - libgcrypt20-dev
+      - libp11-kit-dev
+    override-build: |
+      python3 "${CRAFT_PROJECT_DIR}/snap/upstream.py" checkout gnome-keyring \
+        "${CRAFT_PART_BUILD}/src"
+      cd "${CRAFT_PART_BUILD}/src"
+      # gcr3 is staged under $CRAFT_STAGE rather than installed at /usr;
+      # rewrite the staged pkg-config prefixes so configure/link see it.
+      mkdir -p "${CRAFT_PART_BUILD}/pc"
+      for pc in gck-1 gcr-base-3; do
+        sed "s|^prefix=.*|prefix=${CRAFT_STAGE}/usr|" \
+          "${CRAFT_STAGE}/usr/lib/${CRAFT_ARCH_TRIPLET_BUILD_FOR}/pkgconfig/${pc}.pc" \
+          > "${CRAFT_PART_BUILD}/pc/${pc}.pc"
+      done
+      export PKG_CONFIG_PATH="${CRAFT_PART_BUILD}/pc:${CRAFT_STAGE}/usr/lib/${CRAFT_ARCH_TRIPLET_BUILD_FOR}/pkgconfig:${CRAFT_STAGE}/usr/share/pkgconfig${PKG_CONFIG_PATH:+:${PKG_CONFIG_PATH}}"
+      meson setup build \
+        --prefix=/usr \
+        --libdir="lib/${CRAFT_ARCH_TRIPLET_BUILD_FOR}" \
+        --libexecdir=libexec \
+        --sysconfdir=/etc \
+        --localstatedir=/var \
+        -Dpam=false \
+        -Dsystemd=disabled \
+        -Dselinux=disabled \
+        -Dmanpage=false \
+        -Dssh-agent=false \
+        -Dlibcap-ng=disabled
+      meson compile -C build
+      DESTDIR="${CRAFT_PART_INSTALL}" meson install -C build
+    prime:
+      # The daemon only needs gnome-keyring-daemon and its internal
+      # modules; activation/policy/portal/locale and the p11-kit module
+      # are not part of provd's snap payload (matching the previous
+      # gnome-keyring deb staging).
+      - -etc
+      - -var
+      - -usr/share/dbus-1
+      - -usr/share/xdg-desktop-portal
+      - -usr/share/locale
+      - -usr/share/doc
+      - -usr/share/man
+      - -usr/share/lintian
+      - -usr/lib/systemd
+      - -usr/lib/sysusers.d
+      - -usr/lib/tmpfiles.d
+      - -usr/lib/udev
+      - -usr/share/pkgconfig
+      - -usr/share/applications
+      - -usr/share/metainfo
+      - -usr/lib/*/pkcs11
+      - -usr/share/p11-kit
+
   provd:
     plugin: nil
-    # SIZE SURGERY (T4.6): the original staging listed `provd` +
-    # `gnome-keyring` as stage-packages and packed 179.4 MB. Two archive
-    # facts blow the closure up if apt resolves those names:
-    #   1. resolute's provd 0.1.5 carries "Pre-Depends:
-    #      gnome-initial-setup" - a HARD edge that drags the entire
-    #      wizard-GUI closure (webkitgtk-6.0 90M, libLLVM 133M via mesa,
-    #      gtk4+adwaita, gstreamer plugins, pipewire/wireplumber,
-    #      glycin, gnome-settings-daemon, geoclue, icu 32M) into
-    #      staging: 273 debs, none of which the headless daemon loads.
-    #   2. gnome-keyring Depends gcr -> gcr4 -> libgcr-ui-3-1 ->
-    #      libgtk-4-1 (25M+) although gnome-keyring-daemon's loader
-    #      closure only uses libgck-1 + libgcr-base-3.
-    # The provd binary's real DT_NEEDED closure is 40 libraries (walked
-    # with objdump: libcrypt/glib/gio/gobject from the base, libgdk-3 ->
-    # the X11/cairo/pango/wayland stack, gdk-pixbuf -> glycin, gck-1 +
-    # gcr-base-3 for the keyring). provd itself only NEEDs libgdk-3, not
-    # libgtk-3 (the gtk linkage in the deb's Depends is vestigial), but
-    # libgtk-3.so.0 + atk are kept as cheap insurance (see prime notes).
-    # So: the two tainted debs are dpkg-extracted in override-build, and
-    # stage-packages lists only the packages that PROVIDE the needed
-    # libs. The snap ends at its real runtime footprint (~x7 smaller);
+    # SIZE SURGERY (T4.6): provd's archive deb carries "Pre-Depends:
+    # gnome-initial-setup" (dragging the entire wizard-GUI closure) and
+    # gnome-keyring's archive dependency branch pulls gcr4 -> gtk4
+    # although gnome-keyring-daemon only uses libgck-1 + libgcr-base-3.
+    # Both are built from the lockfile-pinned upstream sources now, so
+    # apt only stages the remaining Resolute runtime support libraries
+    # (gtk3 for the daemon's gdk-3 linkage, the dconf GIO module and the
+    # desktop schemas). The snap keeps its real runtime footprint and
     # every Phase B gate surface (dconf GIO module, glib schemas,
-    # keyring daemon, X11 loader closure) is explicitly kept below.
+    # keyring daemon, X11 loader closure) explicitly below.
     stage-packages:
       - libgtk-3-0t64
-      - libgck-1-0
-      - libgcr-base-3-1
       # libdconfsettings.so - the dconf GSettings backend gio loads
       # from GIO_EXTRA_MODULES (app env). LOAD-BEARING: without it
       # gsettings writes silently no-op into the NULL backend (Phase A
@@ -155,56 +260,40 @@ parts:
       # LOAD-BEARING (GSETTINGS_SCHEMA_DIR app env).
       - gsettings-desktop-schemas
     build-packages:
+      - build-essential
+      - golang-go
+      - git
+      - python3
+      - ca-certificates
+      - patch
+      - pkgconf
+      - libglib2.0-dev
+      - libgtk-3-dev
+      - libcrypt-dev
       # for glib-compile-schemas in override-prime
       - libglib2.0-bin
     override-build: |
-      craftctl default
-      # provd + gnome-keyring: download the archive debs and extract the
-      # FILES only - bypassing apt resolution so provd's
-      # Pre-Depends: gnome-initial-setup and gnome-keyring's gcr->gtk-4
-      # branch never enter the staging closure (see the parts comment).
-      apt-get download provd gnome-keyring
-      dpkg-deb -x provd_*.deb "$CRAFT_PART_INSTALL"
-      dpkg-deb -x gnome-keyring_*.deb "$CRAFT_PART_INSTALL"
-      # T26 gap (c): when a source-built provd binary is placed at
-      # provd-src-built in the project root (go build ./cmd/provd from
-      # the ubuntu-desktop-provision/provd tree), it REPLACES the
-      # archive deb's binary and the md5 gate below is skipped - the
-      # gate asserts byte-identity with the resolute 0.1.5 archive,
-      # which a source build with the wizard->user accessibility
-      # handover (user.CreateUser -> writeA11yHandover) intentionally
-      # breaks. Without that file the stock archive path and gate are
-      # unchanged.
-      if [ -f "$CRAFT_PROJECT_DIR/provd-src-built" ]; then
-        install -m 0755 "$CRAFT_PROJECT_DIR/provd-src-built" \
-          "$CRAFT_PART_INSTALL/usr/libexec/provd"
-        echo "T26: staging the source-built provd binary (handover build)"
-      else
-      # Byte-identity gate: the fat base (and the desktop variant) shipped
-      # usr/libexec/provd from the resolute/universe provd 0.1.5 deb with
-      # this md5. Fail the build if the archive moves underneath us.
-      # Per-arch expected md5 of the deb's usr/libexec/provd (amd64 and
-      # arm64 ports builds differ, as ELFs do).
-      arch="$(dpkg --print-architecture)"
-      case "$arch" in
-        amd64) expected=462a0a1f575bd5d4989cf96c08d842ac ;;
-        arm64) expected=ffb36ef7f0f2994edadde696dcfc45d0 ;;
-        *)
-          echo "unsupported build architecture: $arch" >&2
-          exit 1
-          ;;
-      esac
-      actual="$(md5sum "$CRAFT_PART_INSTALL/usr/libexec/provd" | cut -d' ' -f1)"
-      if [ "$actual" != "$expected" ]; then
-        echo "provd md5 $actual != expected $expected (resolute 0.1.5 $arch)" >&2
-        exit 1
-      fi
-      fi
-      if [ -f "$CRAFT_PROJECT_DIR/provd-src-built" ]; then
-        craftctl set version="$(dpkg-deb -f provd_*.deb Version)+t26handover"
-      else
-        craftctl set version="$(dpkg-deb -f provd_*.deb Version)"
-      fi
+      python3 "${CRAFT_PROJECT_DIR}/snap/upstream.py" checkout provd \
+        "${CRAFT_PART_BUILD}/src"
+      cd "${CRAFT_PART_BUILD}/src/provd"
+      # Use the Resolute Go toolchain instead of downloading the
+      # go.mod's patch-level toolchain (1.26.11) through the build
+      # proxy. Patch releases do not change the language version, so
+      # lower the go directive to the local major.minor.0 form. Set
+      # GOTOOLCHAIN=local before any go command so go env itself does
+      # not try to switch toolchains from the unmodified go.mod.
+      export GOTOOLCHAIN=local
+      go_version="$(go env GOVERSION)"
+      go_lang="$(printf '%s\n' "$go_version" | sed -E 's/^go([0-9]+\.[0-9]+).*/\1.0/')"
+      sed -i -E "s/^go [0-9]+\.[0-9]+(\.[0-9]+)?$/go ${go_lang}/" go.mod
+      export GO111MODULE=on
+      export GOCACHE="${CRAFT_PART_BUILD}/.gocache"
+      export GOMODCACHE="${CRAFT_PART_BUILD}/.gomodcache"
+      export CGO_ENABLED=1
+      go build -buildmode=pie -trimpath -o "${CRAFT_PART_BUILD}/provd" ./cmd/provd
+      install -Dm0755 "${CRAFT_PART_BUILD}/provd" \
+        "${CRAFT_PART_INSTALL}/usr/libexec/provd"
+      craftctl set version="0.1.5+$(python3 "${CRAFT_PROJECT_DIR}/snap/upstream.py" version provd)"
     override-prime: |
       craftctl default
       # The debs stage the gsettings schema sources but ship the compiled

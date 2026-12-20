@@ -22,15 +22,8 @@ jobs:
     runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v5
-      - name: Install build dependencies
-        # pkg-config + libglib2.0-dev + libgtk-3-dev: provd's cgo bindings
-        # (linuxdeepin/go-gir glib-2.0/gobject-2.0/gio-2.0) compile against
-        # glib and gdk-3.0.
-        run: sudo apt-get update && sudo apt-get install -y fakeroot squashfs-tools pkg-config libglib2.0-dev libgtk-3-dev
-      - name: Set up Go (provd is built from source, not the archive deb)
-        uses: actions/setup-go@v7
-        with:
-          go-version: '1.26.11'
+      - name: Install snap repack tools
+        run: sudo apt-get update && sudo apt-get install -y fakeroot squashfs-tools
       - name: Set up LXD (mirrors snapcore/action-build)
         run: |
           sudo groupadd --force --system lxd
