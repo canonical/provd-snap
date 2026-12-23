@@ -93,6 +93,14 @@ apps:
       - hostname-control
       - locale-control
       - timezone-control
+      # Phase 2 (non-US FDE unlock): after SetX11Keyboard, provd asks
+      # snapd over /run/snapd-snap.socket to store the current XKB
+      # configuration in the early boot kernel command line and waits for
+      # the resealed update-gadget-cmdline change before the wizard can
+      # finish. The interface adds no AppArmor rules (the common template
+      # already allows the socket); snapd gates the endpoint on this
+      # connection.
+      - snap-early-boot-xkb-control
       - dbus-dconf
       # T26 gap (c): /etc/dconf write for the wizard->user a11y handover.
       - a11y-handover
